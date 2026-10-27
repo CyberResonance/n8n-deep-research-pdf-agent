@@ -1,0 +1,240 @@
+{
+  "name": "Deep Research Agent to PDF",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "d3e00001-0000-4000-8000-000000000001",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -700,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "deep-research",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "d3e00002-0000-4000-8000-000000000002",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -700,
+        300
+      ],
+      "webhookId": "b5c1a2d4-7e10-4f3a-9a55-1d2c3e4f5a6b"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize input (manual run uses defaults; webhook uses POST body)\nconst first = $input.first()?.json || {};\nconst body = first.body || first;\nconst topic = String(body.topic || 'State of open-source LLMs in 2026').trim();\nif (!topic) throw new Error('Missing \"topic\"');\nconst depth = ['brief', 'standard', 'deep'].includes(body.depth) ? body.depth : 'standard';\nconst words = { brief: 600, standard: 1200, deep: 2500 }[depth];\nconst lang = body.language || 'English';\nconst prompt = `You are a rigorous research analyst. Research the topic below using Google Search and write a report in ${lang}, about ${words} words, in Markdown.\nStructure: # Title, ## Executive Summary, ## Key Findings (bullets), ## Detailed Analysis (## / ### sections), ## Risks & Open Questions, ## Conclusion.\nBe factual, cite no invented facts, state uncertainty explicitly.\n\nTOPIC: ${topic}`;\nreturn [{ json: { topic, depth, lang, prompt, requestedAt: new Date().toISOString() } }];"
+      },
+      "id": "d3e00003-0000-4000-8000-000000000003",
+      "name": "Prepare Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -440,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contents: [{ parts: [{ text: $json.prompt }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.3 } }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "d3e00004-0000-4000-8000-000000000004",
+      "name": "Gemini Research (Google Search)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -180,
+        200
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "",
+          "name": "Gemini API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Markdown report + grounding sources -> standalone HTML (Gotenberg needs index.html)\nconst prep = $('Prepare Request').first().json;\nconst res = $input.first().json;\nconst cand = (res.candidates || [])[0];\nif (!cand) throw new Error('Gemini returned no candidates: ' + JSON.stringify(res.promptFeedback || res).slice(0, 300));\nconst md = (cand.content?.parts || []).map(p => p.text || '').join('\\n').trim();\nconst sources = [];\nconst seen = new Set();\nfor (const c of (cand.groundingMetadata?.groundingChunks || [])) {\n  const w = c.web;\n  if (w?.uri && !seen.has(w.uri)) { seen.add(w.uri); sources.push({ title: w.title || w.uri, uri: w.uri }); }\n}\nconst esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst inline = s => esc(s)\n  .replace(/\\*\\*(.+?)\\*\\*/g, '<strong>$1</strong>')\n  .replace(/\\*(.+?)\\*/g, '<em>$1</em>')\n  .replace(/`(.+?)`/g, '<code>$1</code>')\n  .replace(/\\[(.+?)\\]\\((https?:[^)\\s]+)\\)/g, '<a href=\"$2\">$1</a>');\nconst out = []; let list = null;\nconst close = () => { if (list) { out.push(`</${list}>`); list = null; } };\nfor (const line of md.split(/\\r?\\n/)) {\n  let m;\n  if ((m = line.match(/^(#{1,4})\\s+(.*)/))) { close(); out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); }\n  else if ((m = line.match(/^\\s*[-*]\\s+(.*)/))) { if (list !== 'ul') { close(); out.push('<ul>'); list = 'ul'; } out.push(`<li>${inline(m[1])}</li>`); }\n  else if ((m = line.match(/^\\s*\\d+\\.\\s+(.*)/))) { if (list !== 'ol') { close(); out.push('<ol>'); list = 'ol'; } out.push(`<li>${inline(m[1])}</li>`); }\n  else if (line.trim() === '') close();\n  else { close(); out.push(`<p>${inline(line)}</p>`); }\n}\nclose();\nconst srcHtml = sources.length\n  ? `<h2>Sources</h2><ol>${sources.map(s => `<li><a href=\"${esc(s.uri)}\">${esc(s.title)}</a></li>`).join('')}</ol>` : '';\nconst html = `<!doctype html><html><head><meta charset=\"utf-8\"><title>${esc(prep.topic)}</title>\n<style>body{font-family:Georgia,serif;line-height:1.55;max-width:760px;margin:auto;color:#222}\nh1,h2,h3{font-family:Arial,sans-serif;color:#0b3d62}h1{border-bottom:2px solid #0b3d62;padding-bottom:6px}\na{color:#0b6fb3;word-break:break-all}code{background:#eee;padding:1px 4px}.meta{color:#777;font-size:.85em}</style></head>\n<body>${out.join('\\n')}${srcHtml}<p class=\"meta\">Generated ${esc(prep.requestedAt)} by n8n Deep Research Agent (Gemini + Google Search grounding)</p></body></html>`;\nconst fileName = 'research_' + prep.topic.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 50) + '.pdf';\nreturn [{ json: { topic: prep.topic, fileName, sourceCount: sources.length, markdown: md },\n  binary: { data: { data: Buffer.from(html, 'utf8').toString('base64'), mimeType: 'text/html', fileName: 'index.html' } } }];"
+      },
+      "id": "d3e00005-0000-4000-8000-000000000005",
+      "name": "Build HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        80,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:3000/forms/chromium/convert/html",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "files",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "marginTop",
+              "value": "0.8"
+            },
+            {
+              "name": "marginBottom",
+              "value": "0.8"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "d3e00006-0000-4000-8000-000000000006",
+      "name": "Gotenberg HTML to PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        340,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Give the PDF a meaningful file name\nconst j = $('Build HTML').first().json;\nconst item = $input.first();\nitem.binary.data.fileName = j.fileName;\nitem.binary.data.mimeType = 'application/pdf';\nitem.json = { topic: j.topic, fileName: j.fileName, sourceCount: j.sourceCount };\nreturn [item];"
+      },
+      "id": "d3e00007-0000-4000-8000-000000000007",
+      "name": "Name PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "binary",
+        "inputDataFieldName": "data",
+        "options": {}
+      },
+      "id": "d3e00008-0000-4000-8000-000000000008",
+      "name": "Respond with PDF",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        860,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Request": {
+      "main": [
+        [
+          {
+            "node": "Gemini Research (Google Search)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Research (Google Search)": {
+      "main": [
+        [
+          {
+            "node": "Build HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build HTML": {
+      "main": [
+        [
+          {
+            "node": "Gotenberg HTML to PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gotenberg HTML to PDF": {
+      "main": [
+        [
+          {
+            "node": "Name PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Name PDF": {
+      "main": [
+        [
+          {
+            "node": "Respond with PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}
