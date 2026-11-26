@@ -42,10 +42,6 @@ curl -X POST https://<your-n8n>/webhook/deep-research \
 
 With the manual trigger, download the PDF from the output of the *Name PDF* node.
 
-## Development
-
-[`generate_workflow.py`](generate_workflow.py) regenerates the workflow JSON (the Code node sources stay readable there). `python test_workflow.py` checks the structure and runs the HTML builder with Node.js (5 tests).
-
 ## Costs and limits
 
 - One Gemini 2.5 Flash call with Google Search grounding per report (grounded requests are billed per request on the paid tier, a few cents).
