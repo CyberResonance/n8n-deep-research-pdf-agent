@@ -49,7 +49,7 @@ With the manual trigger, download the PDF from the output of the *Name PDF* node
 
 ## Status
 
-Verified on 2026-10-27 on a self-hosted n8n: request preparation, HTML and sources building, with the Gemini response mocked; all 5 Python tests passing. The PDF step needs Gotenberg running (step 1).
+Verified on 2026-10-27 on a self-hosted n8n: request preparation, HTML and sources building, with the Gemini response mocked. The PDF step needs Gotenberg running (step 1).
 
 ## License
 
